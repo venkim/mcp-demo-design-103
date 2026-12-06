@@ -26,6 +26,24 @@ $env:MCP_SEARCH_TOOL = "search_tickets"
 python -m uvicorn app:app --reload
 ```
 
+```
+If 8001 is busy choose the port that is free
+in a separate terminal -- just for test - start the synthetic ticket server
+(typically i name it server - synthetic ticket server)
+$env:TICKET_MCP_PORT = "8002"
+.\.venv\Scripts\python.exe -m ticket_server
+
+And to test - start the client in a new terminal 
+I typically name my terminals ctrl-shift-P (rename terminal) - client - ticket server (or something that tells quickly it is the client)
+$env:MCP_SERVER_URL = "http://127.0.0.1:8002/mcp"
+$env:MCP_SEARCH_TOOL = "search_tickets"
+.\.venv\Scripts\python.exe -m uvicorn app:app --reload
+
+With these two running, go to http://127.0.0.1:
+and that brings up a page that helps the agent - find similar tickets to what they type. 
+In a prod system - we would have authentication, more robust validation, search etc.,
+```
+
 Open <http://127.0.0.1:8000>.
 
 The included MCP server has six fictional tickets covering account/MFA access, order processing, billing notices, file synchronization, and API rate limits. Search is a simple lexical match intended for local demos, not a production retrieval system. The server exposes only a read-only `search_tickets` tool; it does not store or modify tickets and requires no authentication on loopback.
