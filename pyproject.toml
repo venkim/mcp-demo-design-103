@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "support-ticket-assist"
+version = "0.1.0"
+description = "Read-only support engineer assistant backed by an MCP ticket server"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "httpx2>=1.0",
+    "mcp>=1.0",
+    "uvicorn[standard]>=0.30",
+]
+
+[project.optional-dependencies]
+test = ["httpx>=0.27"]
+
+[tool.setuptools]
+py-modules = ["app", "ticket_server"]
