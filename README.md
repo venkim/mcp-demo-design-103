@@ -39,7 +39,7 @@ $env:MCP_SERVER_URL = "http://127.0.0.1:8002/mcp"
 $env:MCP_SEARCH_TOOL = "search_tickets"
 .\.venv\Scripts\python.exe -m uvicorn app:app --reload
 
-With these two running, go to http://127.0.0.1:
+With these two running, go to http://127.0.0.1:8000
 and that brings up a page that helps the agent - find similar tickets to what they type. 
 In a prod system - we would have authentication, more robust validation, search etc.,
 ```
