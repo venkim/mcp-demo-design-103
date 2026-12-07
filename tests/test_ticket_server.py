@@ -1,11 +1,12 @@
 import asyncio
 import socket
 import unittest
+from dataclasses import replace
 
 from mcp import Client
 import uvicorn
 
-from app import Settings, search_tickets as search_tickets_from_app
+from app import MCPIntegrationError, Settings, search_tickets as search_tickets_from_app
 from ticket_server import SYNTHETIC_TICKETS, find_tickets, server
 
 
@@ -40,6 +41,17 @@ class SyntheticTicketSearchTests(unittest.TestCase):
         self.assertFalse(result.is_error)
         self.assertEqual(result.structured_content["result"][0]["ticket_id"], "SYN-1002")
 
+    def test_mcp_tool_returns_an_error_for_invalid_arguments(self):
+        async def call_tool():
+            async with Client(server) as client:
+                return await client.call_tool(
+                    "search_tickets",
+                    {"query": "account", "limit": 11},
+                )
+
+        result = asyncio.run(call_tool())
+        self.assertTrue(result.is_error)
+
 
 class StreamableHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_web_adapter_searches_local_mcp_server_over_http(self):
@@ -65,17 +77,30 @@ class StreamableHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.fail("Local Streamable HTTP MCP server did not start.")
 
-            results = await search_tickets_from_app(
-                "payment authorization order pending",
-                Settings(
-                    server_url=f"http://127.0.0.1:{port}/mcp",
-                    search_tool="search_tickets",
-                    search_arguments={"query": "{query}", "limit": 5},
-                    ticket_field_map={},
-                    request_timeout=5,
-                    bearer_token=None,
-                ),
+            settings = Settings(
+                server_url=f"http://127.0.0.1:{port}/mcp",
+                search_tool="search_tickets",
+                search_arguments={"query": "{query}", "limit": 5},
+                ticket_field_map={},
+                request_timeout=5,
+                bearer_token=None,
             )
+            results = await search_tickets_from_app(
+                "payment authorization order pending", settings
+            )
+            with self.assertRaisesRegex(MCPIntegrationError, "was not found"):
+                await search_tickets_from_app(
+                    "payment authorization",
+                    replace(settings, search_tool="unknown_tool"),
+                )
+            with self.assertRaisesRegex(MCPIntegrationError, "reported an error"):
+                await search_tickets_from_app(
+                    "payment authorization",
+                    replace(
+                        settings,
+                        search_arguments={"query": "{query}", "limit": 11},
+                    ),
+                )
         finally:
             http_server.should_exit = True
             if not server_task.done():
@@ -85,6 +110,64 @@ class StreamableHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(results)
         self.assertEqual(results[0]["id"], "SYN-1002")
         self.assertIn("processing window", results[0]["resolution"])
+
+    async def test_unconfigured_mcp_server_fails_explicitly(self):
+        settings = Settings(
+            server_url=None,
+            search_tool="search_tickets",
+            search_arguments={"query": "{query}"},
+            ticket_field_map={},
+            request_timeout=1,
+            bearer_token=None,
+        )
+        with self.assertRaisesRegex(MCPIntegrationError, "MCP_SERVER_URL is not configured"):
+            await search_tickets_from_app("account login", settings)
+
+    async def test_unreachable_mcp_server_fails_explicitly(self):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        settings = Settings(
+            server_url=f"http://127.0.0.1:{port}/mcp",
+            search_tool="search_tickets",
+            search_arguments={"query": "{query}"},
+            ticket_field_map={},
+            request_timeout=0.5,
+            bearer_token=None,
+        )
+        with self.assertRaisesRegex(MCPIntegrationError, "Could not reach|timed out"):
+            await search_tickets_from_app("account login", settings)
+
+    async def test_unresponsive_mcp_server_times_out(self):
+        release_handler = asyncio.Event()
+
+        async def stall_request(reader, writer):
+            try:
+                await reader.read(4096)
+                await release_handler.wait()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        sink = await asyncio.start_server(stall_request, "127.0.0.1", 0)
+        port = sink.sockets[0].getsockname()[1]
+        settings = Settings(
+            server_url=f"http://127.0.0.1:{port}/mcp",
+            search_tool="search_tickets",
+            search_arguments={"query": "{query}"},
+            ticket_field_map={},
+            request_timeout=0.2,
+            bearer_token=None,
+        )
+        try:
+            with self.assertRaisesRegex(MCPIntegrationError, "timed out"):
+                await search_tickets_from_app("account login", settings)
+        finally:
+            release_handler.set()
+            sink.close()
+            await sink.wait_closed()
+            await asyncio.sleep(0)
 
 
 if __name__ == "__main__":

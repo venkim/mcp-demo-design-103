@@ -50,6 +50,16 @@ The included MCP server has six fictional tickets covering account/MFA access, o
 
 To change the local MCP server bind address or port, set `TICKET_MCP_HOST` or `TICKET_MCP_PORT` before running it. Keep the host on loopback for local development.
 
+## Retrieval evaluation
+
+Run the local retrieval benchmark from the project root:
+
+```powershell
+python eval_harness.py
+```
+
+It evaluates 28 fixed queries (23 relevant queries and 5 expected no-match queries) at `k=3`, reporting query-level recall@3, MRR over relevant queries, and no-match accuracy. It compares the original token-overlap ranker with the current normalized ranker. These are small, hand-authored synthetic-data checks—not production-quality or statistically independent evaluation results. The automated test suite also checks missing configuration, unreachable and unresponsive MCP endpoints, unknown tools, and tool-reported errors.
+
 ## MCP configuration
 
 Set these environment variables before starting the app:

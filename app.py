@@ -178,6 +178,16 @@ def normalize_results(
     return normalized
 
 
+def _exception_group_leaves(error: ExceptionGroup) -> list[Exception]:
+    leaves = []
+    for nested in error.exceptions:
+        if isinstance(nested, ExceptionGroup):
+            leaves.extend(_exception_group_leaves(nested))
+        else:
+            leaves.append(nested)
+    return leaves
+
+
 def _valid_ticket_url(value: str) -> bool:
     parsed = urlparse(value)
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
@@ -218,6 +228,23 @@ async def search_tickets(query: str, settings: Settings | None = None) -> list[d
     except asyncio.TimeoutError as exc:
         raise MCPIntegrationError("Ticket search timed out. Please try again.") from exc
     except MCPIntegrationError:
+        raise
+    except ExceptionGroup as exc:
+        leaves = _exception_group_leaves(exc)
+        integration_error = next(
+            (error for error in leaves if isinstance(error, MCPIntegrationError)),
+            None,
+        )
+        if integration_error:
+            raise integration_error from exc
+        if leaves and all(
+            isinstance(error, (MCPError, httpx2.HTTPError, OSError))
+            for error in leaves
+        ):
+            logger.warning("Ticket search failed (ExceptionGroup).")
+            raise MCPIntegrationError(
+                "Could not reach the ticket search service. Please try again or search manually."
+            ) from exc
         raise
     except (MCPError, httpx2.HTTPError, OSError) as exc:
         logger.warning("Ticket search failed (%s).", type(exc).__name__)

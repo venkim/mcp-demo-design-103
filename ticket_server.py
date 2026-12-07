@@ -4,6 +4,7 @@ import os
 import re
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel
 
 server = MCPServer(
@@ -114,17 +115,31 @@ SYNTHETIC_TICKETS: tuple[Ticket, ...] = (
 
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
 _STOP_WORDS = {
-    "a", "after", "an", "and", "are", "for", "from", "i", "in", "is", "it",
-    "my", "of", "on", "or", "the", "to", "with",
+    "a", "after", "an", "and", "are", "but", "can", "for", "from", "got",
+    "i", "in", "is", "it", "my", "now", "of", "on", "once", "only", "or",
+    "page", "the", "to", "t", "we", "with",
+}
+_TERM_ALIASES = {
+    "replace": "replace",
+    "replaced": "replace",
+    "swap": "replace",
+    "swapped": "replace",
+    "switch": "replace",
+    "switched": "replace",
+    "switching": "replace",
 }
 
 
 def _terms(text: str) -> set[str]:
-    return {
-        token
-        for token in _TOKEN_PATTERN.findall(text.casefold())
-        if token not in _STOP_WORDS
-    }
+    terms = set()
+    for token in _TOKEN_PATTERN.findall(text.casefold()):
+        if token in _STOP_WORDS:
+            continue
+        token = _TERM_ALIASES.get(token, token)
+        if len(token) > 3 and token.endswith("s") and not token.endswith(("ss", "us")):
+            token = token[:-1]
+        terms.add(token)
+    return terms
 
 
 def find_tickets(query: str, limit: int = 5) -> list[Ticket]:
@@ -151,7 +166,10 @@ def find_tickets(query: str, limit: int = 5) -> list[Ticket]:
 @server.tool()
 def search_tickets(query: str, limit: int = 5) -> list[Ticket]:
     """Search fictional historical support tickets by issue description."""
-    return find_tickets(query, limit)
+    try:
+        return find_tickets(query, limit)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 def main() -> None:
