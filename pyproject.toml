@@ -18,4 +18,4 @@ dependencies = [
 test = ["httpx>=0.27"]
 
 [tool.setuptools]
-py-modules = ["app", "ticket_server"]
+py-modules = ["agent", "app", "ticket_server"]

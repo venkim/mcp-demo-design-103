@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import app as app_module
+from agent import AgentError, AgentResult
 from app import Settings, build_search_arguments, normalize_results, _page
 from fastapi.testclient import TestClient
 
@@ -43,7 +44,23 @@ class SearchAdapterTests(unittest.TestCase):
         self.assertEqual(results[0]["subject"], "Login issue")
         self.assertEqual(results[0]["body"], "Cannot sign in")
         self.assertEqual(results[0]["resolution"], "Reset the account lock")
+        self.assertEqual(results[0]["score"], "")
         self.assertIn("CASE-17", results[0]["details"])
+
+    def test_normalizes_relevance_score_and_article_ids(self):
+        results = normalize_results(
+            [
+                {
+                    "article_id": "KB-2004",
+                    "title": "HTTP 429 rate limits",
+                    "body": "Use bounded backoff.",
+                    "relevance_score": 2.75,
+                }
+            ]
+        )
+
+        self.assertEqual(results[0]["id"], "KB-2004")
+        self.assertEqual(results[0]["score"], "2.75")
 
     def test_normalizes_text_wrapped_in_mcp_result_field(self):
         results = normalize_results({"result": "No ticket match found."})
@@ -111,6 +128,7 @@ class WebAppTests(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Find similar tickets", response.text)
+        self.assertIn("Ask local agent", response.text)
         self.assertIn("read-only", response.text)
 
     def test_search_shows_ticket_reference_and_resolution(self):
@@ -131,6 +149,85 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("CASE-17", response.text)
         self.assertIn("Unlock the account", response.text)
+
+    def test_agent_mode_shows_answer_trace_and_raw_ticket_results(self):
+        ticket = {
+            "message": "",
+            "id": "SYN-1006",
+            "subject": "API rate limits",
+            "body": "HTTP 429 responses",
+            "resolution": "Use bounded backoff.",
+            "priority": "normal",
+            "status": "resolved",
+            "url": "",
+            "synthetic": "True",
+            "score": "3.2",
+            "details": "{}",
+        }
+        agent_result = AgentResult(
+            status="answer",
+            answer="Honor Retry-After.",
+            question="",
+            citations=["SYN-1006"],
+            tickets=[ticket],
+            articles=[],
+            trace={
+                "run_id": "test-run",
+                "steps": [{"tool": "search_tickets", "ids_retrieved": ["SYN-1006"]}],
+            },
+        )
+        with patch.object(
+            app_module,
+            "run_agent",
+            new=AsyncMock(return_value=agent_result),
+        ):
+            response = self.client.post(
+                "/search",
+                data={"query": "API returns HTTP 429", "mode": "agent"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Evidence-based draft", response.text)
+        self.assertIn("Honor Retry-After.", response.text)
+        self.assertIn("JSON run trace", response.text)
+        self.assertIn("Raw ticket results", response.text)
+        self.assertIn("SYN-1006", response.text)
+        self.assertIn("BM25 relevance score", response.text)
+
+    def test_agent_failure_keeps_partial_raw_evidence_visible(self):
+        ticket = {
+            "message": "",
+            "id": "SYN-1006",
+            "subject": "API rate limits",
+            "body": "HTTP 429 responses",
+            "resolution": "Use bounded backoff.",
+            "priority": "normal",
+            "status": "resolved",
+            "url": "",
+            "synthetic": "True",
+            "score": "3.2",
+            "details": "{}",
+        }
+        error = AgentError("Local model timed out.")
+        error.partial_result = AgentResult(
+            status="insufficient_evidence",
+            answer="The agent stopped before completing a supported answer.",
+            question="",
+            citations=[],
+            tickets=[ticket],
+            articles=[],
+            trace={"steps": [{"tool": "search_tickets"}]},
+        )
+        with patch.object(app_module, "run_agent", new=AsyncMock(side_effect=error)):
+            response = self.client.post(
+                "/search",
+                data={"query": "API returns HTTP 429", "mode": "agent"},
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("Local model timed out.", response.text)
+        self.assertIn("Raw ticket results", response.text)
+        self.assertIn("SYN-1006", response.text)
 
     def test_search_failure_is_shown_without_fabricating_results(self):
         with patch.object(

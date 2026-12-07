@@ -6,8 +6,20 @@ from dataclasses import replace
 from mcp import Client
 import uvicorn
 
-from app import MCPIntegrationError, Settings, search_tickets as search_tickets_from_app
-from ticket_server import SYNTHETIC_TICKETS, find_tickets, server
+from app import (
+    MCPIntegrationError,
+    Settings,
+    call_mcp_tool,
+    search_tickets as search_tickets_from_app,
+)
+from ticket_server import (
+    SYNTHETIC_KB_ARTICLES,
+    SYNTHETIC_TICKETS,
+    find_kb_articles,
+    find_tickets,
+    get_ticket_by_id,
+    server,
+)
 
 
 class SyntheticTicketSearchTests(unittest.TestCase):
@@ -19,6 +31,19 @@ class SyntheticTicketSearchTests(unittest.TestCase):
         results = find_tickets("lost phone MFA", limit=1)
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0].ticket_id, "SYN-1005")
+        self.assertGreater(results[0].relevance_score, 0)
+
+    def test_exact_ticket_lookup_and_kb_search_return_synthetic_evidence(self):
+        ticket = get_ticket_by_id("SYN-1006")
+        articles = find_kb_articles("HTTP 429 backoff")
+
+        self.assertEqual(ticket.ticket_id, "SYN-1006")
+        self.assertIsNone(ticket.relevance_score)
+        self.assertEqual(len(SYNTHETIC_KB_ARTICLES), 5)
+        self.assertEqual(articles[0].article_id, "KB-2004")
+        self.assertGreater(articles[0].relevance_score, 0)
+        with self.assertRaisesRegex(ValueError, "was not found"):
+            get_ticket_by_id("SYN-9999")
 
     def test_search_returns_no_results_for_unmatched_terms(self):
         self.assertEqual(find_tickets("volcano submarine"), [])
@@ -40,6 +65,32 @@ class SyntheticTicketSearchTests(unittest.TestCase):
         result = asyncio.run(call_tool())
         self.assertFalse(result.is_error)
         self.assertEqual(result.structured_content["result"][0]["ticket_id"], "SYN-1002")
+
+    def test_mcp_exposes_ticket_lookup_and_kb_search_tools(self):
+        async def call_tools():
+            async with Client(server) as client:
+                tools = await client.list_tools()
+                ticket = await client.call_tool(
+                    "get_ticket",
+                    {"ticket_id": "SYN-1006"},
+                )
+                articles = await client.call_tool(
+                    "search_kb",
+                    {"query": "HTTP 429 backoff", "limit": 1},
+                )
+                return tools, ticket, articles
+
+        tools, ticket, articles = asyncio.run(call_tools())
+        self.assertTrue({"search_tickets", "get_ticket", "search_kb"}.issubset(
+            {tool.name for tool in tools.tools}
+        ))
+        self.assertFalse(ticket.is_error)
+        self.assertEqual(ticket.structured_content["ticket_id"], "SYN-1006")
+        self.assertFalse(articles.is_error)
+        self.assertEqual(
+            articles.structured_content["result"][0]["article_id"],
+            "KB-2004",
+        )
 
     def test_mcp_tool_returns_an_error_for_invalid_arguments(self):
         async def call_tool():
@@ -88,6 +139,16 @@ class StreamableHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
             results = await search_tickets_from_app(
                 "payment authorization order pending", settings
             )
+            ticket_payload = await call_mcp_tool(
+                "get_ticket",
+                {"ticket_id": "SYN-1006"},
+                settings,
+            )
+            article_payload = await call_mcp_tool(
+                "search_kb",
+                {"query": "HTTP 429 backoff", "limit": 1},
+                settings,
+            )
             with self.assertRaisesRegex(MCPIntegrationError, "was not found"):
                 await search_tickets_from_app(
                     "payment authorization",
@@ -109,7 +170,10 @@ class StreamableHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(results)
         self.assertEqual(results[0]["id"], "SYN-1002")
+        self.assertTrue(results[0]["score"])
         self.assertIn("processing window", results[0]["resolution"])
+        self.assertEqual(ticket_payload["ticket_id"], "SYN-1006")
+        self.assertEqual(article_payload["result"][0]["article_id"], "KB-2004")
 
     async def test_unconfigured_mcp_server_fails_explicitly(self):
         settings = Settings(

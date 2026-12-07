@@ -1,6 +1,6 @@
 # Support Ticket Assist
 
-A read-only web app for support engineers. It searches historical tickets through a Streamable HTTP MCP server and displays returned ticket references and resolutions. It does not modify tickets or send customer messages.
+A read-only web app for support engineers. It searches historical tickets through a Streamable HTTP MCP server and can use a local agent to draft evidence-cited guidance. It does not modify tickets or send customer messages.
 
 ## Run locally
 
@@ -25,6 +25,23 @@ $env:MCP_SERVER_URL = "http://127.0.0.1:8001/mcp"
 $env:MCP_SEARCH_TOOL = "search_tickets"
 python -m uvicorn app:app --reload
 ```
+
+To use **Ask local agent**, install Ollama and pull the default local model in a terminal:
+
+```powershell
+ollama pull qwen2.5:3b
+```
+
+Ollama must be running on `http://127.0.0.1:11434` (its default). The agent sends the
+issue, retrieved ticket text, and article text only to this loopback service; non-loopback
+Ollama URLs are rejected. Set `OLLAMA_MODEL` or `OLLAMA_BASE_URL` only if you use a
+different local model or local Ollama port. Agent requests have a 45-second default timeout.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Local Ollama endpoint. Must resolve to `localhost` or a loopback IP. |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | Locally installed Ollama model with tool-calling support. |
+| `AGENT_MODEL_TIMEOUT_SECONDS` | `45` | Timeout for each local model request. |
 
 ```
 If 8001 is busy choose the port that is free
@@ -55,7 +72,17 @@ python -m ticket_server
 
 Set `MCP_SERVER_URL` to `http://127.0.0.1:8002/mcp` in the assistant terminal before starting or restarting Uvicorn.
 
-The included MCP server has ten fictional tickets covering account/MFA access, order processing, billing notices, file synchronization, API rate limits, delivery tracking, and calendar time zones. Search uses BM25 over ticket subject and body. It is intended for local demos, not production-scale retrieval. The server exposes only a read-only `search_tickets` tool; it does not store or modify tickets and requires no authentication on loopback.
+The included MCP server has ten fictional tickets and five synthetic troubleshooting articles. Its read-only tools are `search_tickets` (with a BM25 relevance score on each result), `get_ticket` (exact-ID lookup), and `search_kb` (BM25 article search). It does not store or modify tickets and requires no authentication on loopback.
+
+The **Find similar tickets** button preserves the direct search flow. **Ask local agent**
+runs a maximum of four model/tool steps and only exposes those three allowlisted tools;
+`get_ticket` is limited to IDs already returned by search. Each MCP call uses the configured
+request timeout. The agent can draft an evidence-cited
+answer, ask a clarifying question, or abstain when evidence is insufficient. Every cited
+ID is checked against retrieved records; invalid citations are rejected. The page places
+the agent response and JSON run trace beside the raw ticket results so the engineer can
+verify the source. Traces record tool names, retrieved IDs, step latency, total latency,
+and outcome—not the query or ticket/article text.
 
 To change the local MCP server bind address or port, set `TICKET_MCP_HOST` or `TICKET_MCP_PORT` before running it. Keep the host on loopback for local development.
 
@@ -97,13 +124,18 @@ Set these environment variables before starting the app:
 | `MCP_SERVER_URL` | unset | Streamable HTTP MCP endpoint. Required to search. |
 | `MCP_SEARCH_TOOL` | `search_tickets` | Read-only MCP tool name to invoke. |
 | `MCP_SEARCH_ARGUMENTS_JSON` | `{"query":"{query}","limit":5}` | JSON object for tool arguments. Replace `{query}` where needed; other values are passed through as configured. |
-| `MCP_TICKET_FIELD_MAP_JSON` | `{}` | Optional mapping from display fields (`id`, `subject`, `body`, `resolution`, `priority`, `status`, `url`) to your MCP result’s field names. Example: `{"id":"case_number","resolution":"final_action"}`. |
+| `MCP_TICKET_FIELD_MAP_JSON` | `{}` | Optional mapping from display fields (`id`, `subject`, `body`, `resolution`, `score`, `priority`, `status`, `url`) to your MCP result’s field names. Example: `{"id":"case_number","resolution":"final_action"}`. |
 | `MCP_REQUEST_TIMEOUT_SECONDS` | `15` | Overall timeout for connecting and searching. |
 | `MCP_BEARER_TOKEN` | unset | Optional bearer token if the server is later configured to require one. |
 
 The MCP tool should return ticket records (a list, or an object containing a list under `tickets`, `results`, `items`, `records`, `matches`, `data`, or `result`). Common ticket field names such as `ticket_id`, `subject`, `body`, `resolution`, `priority`, and `status` are displayed automatically. Use `MCP_TICKET_FIELD_MAP_JSON` to map other field names. A truthy `synthetic` or `is_synthetic` field triggers a visible warning in the web app. If a record has no recognized fields, its raw data is shown for inspection.
 
-The app intentionally does not generate or infer resolutions: it presents the MCP server's results for an engineer to verify. Empty results are not treated as proof that no related case exists. Ticket content is treated as untrusted data and HTML-escaped. Search calls are read-only and no ticket content is written to app logs.
+The local agent may draft a response from retrieved evidence, but it does not take actions
+or modify tickets; engineers must verify its citations and wording against the raw results.
+Empty results are not treated as proof that no related case exists. Ticket and article
+content is treated as untrusted input to the model and the UI: the prompt tells the model
+to ignore instructions inside retrieved text, and HTML output is escaped. Search calls
+are read-only, and ticket/article text is not written to the JSON run trace.
 
 For production, place the app behind your organization’s identity-aware access layer and ensure the MCP server enforces the signed-in engineer’s ticket permissions. A shared bearer token is not a substitute for per-user authorization.
 
