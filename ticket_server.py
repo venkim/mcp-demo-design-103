@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import math
 import os
 import re
+from collections import Counter
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -111,35 +113,112 @@ SYNTHETIC_TICKETS: tuple[Ticket, ...] = (
         priority="normal",
         status="resolved",
     ),
+    Ticket(
+        ticket_id="SYN-1007",
+        subject="Unexpected MFA prompts without sign-in attempts",
+        body=(
+            "A fictional customer receives repeated push authentication prompts "
+            "despite not trying to sign in."
+        ),
+        resolution=(
+            "Support advised the customer to deny unrequested prompts, change the "
+            "account password, and review active sessions."
+        ),
+        priority="high",
+        status="resolved",
+    ),
+    Ticket(
+        ticket_id="SYN-1008",
+        subject="SMS verification code not delivered",
+        body=(
+            "A fictional customer cannot complete MFA sign-in because the text "
+            "message containing a verification code does not arrive."
+        ),
+        resolution=(
+            "Support verified the phone number, checked message delivery settings, "
+            "and guided the customer through an alternate approved verification method."
+        ),
+        priority="normal",
+        status="resolved",
+    ),
+    Ticket(
+        ticket_id="SYN-1009",
+        subject="Package shipment tracking has stopped updating",
+        body=(
+            "A fictional customer cannot see the latest courier location or delivery "
+            "progress for a package that has shipped."
+        ),
+        resolution=(
+            "Support confirmed the carrier had the parcel and provided the expected "
+            "tracking update window."
+        ),
+        priority="normal",
+        status="resolved",
+    ),
+    Ticket(
+        ticket_id="SYN-1010",
+        subject="Calendar invitation shows the wrong time zone",
+        body=(
+            "A fictional user sees a meeting invitation shifted by several hours "
+            "because the event and account use different time zones."
+        ),
+        resolution=(
+            "Support helped align the account and calendar time-zone settings and "
+            "sent an updated invitation."
+        ),
+        priority="low",
+        status="resolved",
+    ),
 )
 
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
-_STOP_WORDS = {
-    "a", "after", "an", "and", "are", "but", "can", "for", "from", "got",
-    "i", "in", "is", "it", "my", "now", "of", "on", "once", "only", "or",
-    "page", "the", "to", "t", "we", "with",
-}
-_TERM_ALIASES = {
-    "replace": "replace",
-    "replaced": "replace",
-    "swap": "replace",
-    "swapped": "replace",
-    "switch": "replace",
-    "switched": "replace",
-    "switching": "replace",
-}
+BM25_K1 = 1.5
+BM25_B = 0.75
 
 
-def _terms(text: str) -> set[str]:
-    terms = set()
-    for token in _TOKEN_PATTERN.findall(text.casefold()):
-        if token in _STOP_WORDS:
-            continue
-        token = _TERM_ALIASES.get(token, token)
-        if len(token) > 3 and token.endswith("s") and not token.endswith(("ss", "us")):
-            token = token[:-1]
-        terms.add(token)
-    return terms
+def _tokenize(text: str) -> list[str]:
+    return _TOKEN_PATTERN.findall(text.casefold())
+
+
+def _bm25_scores(query: str, tickets: tuple[Ticket, ...]) -> list[float]:
+    query_terms = set(_tokenize(query))
+    documents = [
+        _tokenize(f"{ticket.subject} {ticket.body}")
+        for ticket in tickets
+    ]
+    document_count = len(documents)
+    if not query_terms or not document_count:
+        return [0.0] * document_count
+
+    document_lengths = [len(document) for document in documents]
+    average_length = sum(document_lengths) / document_count
+    document_frequencies = Counter(
+        term for document in documents for term in set(document)
+    )
+    scores = []
+
+    for document, length in zip(documents, document_lengths):
+        term_frequencies = Counter(document)
+        score = 0.0
+        for term in query_terms:
+            frequency = term_frequencies[term]
+            if not frequency:
+                continue
+            inverse_document_frequency = math.log(
+                1
+                + (document_count - document_frequencies[term] + 0.5)
+                / (document_frequencies[term] + 0.5)
+            )
+            length_normalization = 1 - BM25_B + BM25_B * length / average_length
+            score += (
+                inverse_document_frequency
+                * frequency
+                * (BM25_K1 + 1)
+                / (frequency + BM25_K1 * length_normalization)
+            )
+        scores.append(score)
+
+    return scores
 
 
 def find_tickets(query: str, limit: int = 5) -> list[Ticket]:
@@ -148,17 +227,11 @@ def find_tickets(query: str, limit: int = 5) -> list[Ticket]:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10:
         raise ValueError("Limit must be an integer between 1 and 10.")
 
-    query_terms = _terms(query)
-    if not query_terms:
-        return []
-
-    ranked = []
-    for ticket in SYNTHETIC_TICKETS:
-        searchable_text = f"{ticket.subject} {ticket.body}"
-        overlap = len(query_terms & _terms(searchable_text))
-        if overlap:
-            ranked.append((overlap, ticket.ticket_id, ticket))
-
+    ranked = [
+        (score, ticket.ticket_id, ticket)
+        for score, ticket in zip(_bm25_scores(query, SYNTHETIC_TICKETS), SYNTHETIC_TICKETS)
+        if score > 0
+    ]
     ranked.sort(key=lambda result: (-result[0], result[1]))
     return [ticket.model_copy() for _, _, ticket in ranked[:limit]]
 

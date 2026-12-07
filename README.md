@@ -46,19 +46,47 @@ In a prod system - we would have authentication, more robust validation, search 
 
 Open <http://127.0.0.1:8000>.
 
-The included MCP server has six fictional tickets covering account/MFA access, order processing, billing notices, file synchronization, and API rate limits. Search is a simple lexical match intended for local demos, not a production retrieval system. The server exposes only a read-only `search_tickets` tool; it does not store or modify tickets and requires no authentication on loopback.
+If port 8001 is already in use, start the ticket server on another free port, such as 8002:
+
+```powershell
+$env:TICKET_MCP_PORT = "8002"
+python -m ticket_server
+```
+
+Set `MCP_SERVER_URL` to `http://127.0.0.1:8002/mcp` in the assistant terminal before starting or restarting Uvicorn.
+
+The included MCP server has ten fictional tickets covering account/MFA access, order processing, billing notices, file synchronization, API rate limits, delivery tracking, and calendar time zones. Search uses BM25 over ticket subject and body. It is intended for local demos, not production-scale retrieval. The server exposes only a read-only `search_tickets` tool; it does not store or modify tickets and requires no authentication on loopback.
 
 To change the local MCP server bind address or port, set `TICKET_MCP_HOST` or `TICKET_MCP_PORT` before running it. Keep the host on loopback for local development.
 
 ## Retrieval evaluation
 
-Run the local retrieval benchmark from the project root:
+Run the development benchmark from the project root while changing retrieval:
 
 ```powershell
-python eval_harness.py
+python eval_harness.py --split dev
 ```
 
-It evaluates 28 fixed queries (23 relevant queries and 5 expected no-match queries) at `k=3`, reporting query-level recall@3, MRR over relevant queries, and no-match accuracy. It compares the original token-overlap ranker with the current normalized ranker. These are small, hand-authored synthetic-data checks—not production-quality or statistically independent evaluation results. The automated test suite also checks missing configuration, unreachable and unresponsive MCP endpoints, unknown tools, and tool-reported errors.
+The existing 28 queries are frozen as the development set in `eval_cases.py`; do not change them when comparing rankers. The separate 15-query holdout is kept in the same file and is excluded by default. After choosing a ranker using only dev results, run the holdout:
+
+```powershell
+python eval_harness.py --split heldout
+```
+
+The holdout is not a tuning set. `python eval_harness.py --split both` reports both splits, and `python eval_harness.py --split reported` checks the five challenge queries already reported during development; those are not holdout data. Metrics at `k=3` include query-level recall@3, MRR, precision@1 on relevant queries, and accuracy on expected no-match queries. The harness compares the original token-overlap ranker with BM25.
+
+Initial measured results on the included synthetic data:
+
+| Split | Ranker | Recall@3 | MRR | P@1 | No-match accuracy |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Dev (23 relevant, 5 no-match) | Original overlap | 1.00 | 0.95 | 0.91 | 0.80 |
+| Dev | BM25 | 1.00 | 0.98 | 0.96 | 0.60 |
+| Holdout (13 relevant, 2 no-match) | Original overlap | 1.00 | 0.96 | 0.92 | 0.50 |
+| Holdout | BM25 | 1.00 | 1.00 | 1.00 | 0.50 |
+| Reported challenges (3 relevant, 2 no-match) | Original overlap | 0.33 | 0.33 | 0.33 | 0.50 |
+| Reported challenges | BM25 | 0.33 | 0.33 | 0.33 | 0.50 |
+
+Interpret these scores cautiously: although the 15-query holdout was not used for tuning, it was authored after inspecting this synthetic corpus, so it is not an independently authored blind test. BM25's perfect positive-query scores there are not strong evidence of generalization. The reported challenges still expose failures: BM25 misses “hitting throttling on our REST calls” and “login fails,” returns unrelated tickets for “customer cannot access subscription portal,” and only matches “billed two times.” It also performs worse than the overlap baseline on dev no-match accuracy. Use an independently authored hidden set before making quality claims. This is a small synthetic benchmark, not a production-quality evaluation. The automated test suite also checks missing configuration, unreachable and unresponsive MCP endpoints, unknown tools, and tool-reported errors.
 
 ## MCP configuration
 
