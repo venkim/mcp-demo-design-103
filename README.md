@@ -2,6 +2,21 @@
 
 A read-only web app for support engineers. It searches historical tickets through a Streamable HTTP MCP server and can use a local agent to draft evidence-cited guidance. It does not modify tickets or send customer messages.
 
+In a real system, the ticket server MCP would probably use more advanced vector databases and classify tickets(entities) in a number of dimensions and rate similiarity based on vector similarity.
+
+The server auth - intentionally weak. The main aim is to get familiar with the process and know the general flow. The auth is not there - as this is pure synthetic data. The MCP server usually has auth credentials built in - that is intentionally skipped here.
+
+Logging has to be careful not to log sensitive data, but leave enough traces to troubleshoot. At a high level, there is agent loop that takes the UI input, then goes to an MCP client, that calls the MCP server with synthetic data. The UI button to find similar tickets is deterministic. 
+
+The agent is intentionally simple and the prompt gives a clear direction on what to do and what not. Guardrails are specific and intentioanally tells it not to trust the user written description - to avoid getting hijacked, or injection attacks.
+
+I have not delved into auth, logging, monitoring etc., for simplicity
+A production system - it is a must to handle those.
+Auth - by individual user - every action logged without PII info
+Logging - clear logging tracing actions --->
+monitoring ---> should be a way to pull using a correlationID or similar.
+
+
 ## Run locally
 
 Requires Python 3.11 or newer.
